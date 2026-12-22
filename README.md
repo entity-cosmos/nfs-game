@@ -27,3 +27,7 @@ Open `http://localhost:8765`, or open one of the printed local-network addresses
 | R | Reset car to track |
 | M | Mute |
 | P / Esc | Pause |
+
+## Visual credits
+- [Ferrari 458 Italia by vicent091036](https://sketchfab.com/models/57bf6cc56931426e87494f554df1dab6), via [Three.js r160](https://github.com/mrdoob/three.js/tree/r160/examples/models/gltf). Exterior converted to interleaved data, simplified with meshoptimizer, recoloured and rigged for steering. Verify original redistribution terms before publishing.
+- Poly Haven (CC0): [Daylight sky](https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky), [asphalt](https://polyhaven.com/a/asphalt_02), [rock face](https://polyhaven.com/a/rock_face_03), [rocky shoulder](https://polyhaven.com/a/rocky_terrain_02). Three.js and RGBELoader: see vendor/three/LICENSE.
