@@ -74,7 +74,7 @@ export async function lightScene(scene,sky,sun) {
   sky.visible=false;
   scene.background=scene.environment=hdr;
   scene.backgroundBlurriness=.025;
-  scene.backgroundIntensity=.53;
+  scene.backgroundIntensity=1.05;
   sun.color.set(0xffd5ad);
   sun.intensity=3.55;
 }

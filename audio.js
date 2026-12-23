@@ -1,9 +1,56 @@
-// Procedural (synthesised) car audio – no sample files needed.
-// Engine = multi-oscillator V8 model locked to RPM, with distortion, throttle-dependent
-// filtering, intake roar and burble. Plus tyre screech, wind, road rumble, nitrous,
-// collisions, gear-shift blow-off, backfires and distant opponent engines with doppler.
+// Car audio, generated on the device (no recordings).
+// The engine works like a sampled one in a racing game: loops of individual cylinder
+// firings are rendered through exhaust resonances at several engine speeds, on and off
+// the throttle, then crossfaded and pitch-shifted to follow the revs.
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+
+export const LOOP_RPM = [950, 1700, 2700, 3900, 5200, 6500, 7700];
+
+export function synthEngine(rate, rpm, load) {
+  let seed = Math.round(rpm * 7 + load * 991) + 17;
+  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const cycle = (120 / rpm) * rate;              // samples per four-stroke cycle
+  const cycles = Math.max(4, Math.round((rate * 0.9) / cycle));
+  const n = Math.round(cycles * cycle);          // whole cycles, so the loop is seamless
+  const x = new Float32Array(n), noise = new Float32Array(n);
+  const cyl = [1, 0.9, 0.97, 1.07, 0.88, 1.04, 0.94, 1.1];
+  const rough = clamp(1.25 - rpm / 7000, 0.25, 1); // lumpier at low revs
+  const decay = rate * clamp(3.6 / rpm, 0.00055, 0.0026), rise = rate * 0.00028;
+  for (let c = 0; c < cycles; c++) for (let k = 0; k < 8; k++) {
+    const amp = (1 + (cyl[k] - 1) * 1.9 * rough) * (1 + (rnd() - 0.5) * 0.22 * rough);
+    const at = (c + (k + (rnd() - 0.5) * 0.07 * rough) / 8) * cycle + cycle;
+    const len = Math.ceil(decay * 7), i0 = Math.ceil(at);
+    for (let j = 0; j < len; j++) {
+      const t = i0 + j - at, e = (1 - Math.exp(-t / rise)) * Math.exp(-t / decay);
+      const i = (i0 + j) % n;
+      x[i] += amp * e;
+      noise[i] += (rnd() * 2 - 1) * amp * e;     // combustion / flow turbulence
+    }
+  }
+  let mean = 0; for (let i = 0; i < n; i++) mean += x[i] / n;
+  for (let i = 0; i < n; i++) x[i] = x[i] - mean + noise[i] * (0.18 + 0.3 * load);
+  // exhaust, silencer and bodywork resonances: [Hz, Q, gain]
+  const res = [[88, 2.2, 1.0], [172, 2.8, 0.95], [315, 3.2, 0.8], [560, 3.6, 0.4 + 0.45 * load], [980, 4, 0.18 + 0.5 * load], [1750, 4.5, 0.06 + 0.4 * load], [2900, 5, 0.02 + 0.22 * load]];
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = x[i] * (0.1 + 0.2 * load);
+  for (const [f, q, g] of res) {
+    const w = (2 * Math.PI * f) / rate, al = Math.sin(w) / (2 * q), a0 = 1 + al, b0 = al / a0, a1 = (-2 * Math.cos(w)) / a0, a2 = (1 - al) / a0;
+    let x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+    for (let pass = 0; pass < 2; pass++) for (let i = 0; i < n; i++) { // first pass settles the filter
+      const y = b0 * (x[i] - x2) - a1 * y1 - a2 * y2;
+      x2 = x1; x1 = x[i]; y2 = y1; y1 = y;
+      if (pass) out[i] += y * g * 2.4;
+    }
+  }
+  let rms = 0; for (let i = 0; i < n; i++) rms += (out[i] * out[i]) / n;
+  const drive = (1.1 + load * 0.9) / Math.sqrt(rms) * 0.55;
+  rms = 0; for (let i = 0; i < n; i++) { out[i] = Math.tanh(out[i] * drive); rms += (out[i] * out[i]) / n; }
+  const norm = 0.24 / Math.sqrt(rms); let m = 0;
+  for (let i = 0; i < n; i++) { out[i] *= norm; m += out[i] / n; }
+  for (let i = 0; i < n; i++) out[i] -= m;
+  return out;
+}
 
 export class AudioSys {
   constructor() {
@@ -14,7 +61,7 @@ export class AudioSys {
     this.lastBackfire = 0;
   }
 
-  init(aiCount) {
+  init(aiCount, copCount = 0) {
     if (this.ready) return;
     const AC = window.AudioContext || window.webkitAudioContext;
     const ctx = (this.ctx = new AC());
@@ -31,12 +78,17 @@ export class AudioSys {
 
     this.white = this.makeNoise(3, 'white');
     this.brown = this.makeNoise(3, 'brown');
-    this.distCurve = this.makeDistortion(2.6);
+    // short outdoor reflections (rock faces, trees)
+    const ir = ctx.createBuffer(2, ctx.sampleRate * 1.1, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) { const d = ir.getChannelData(c); for (let i = 0; i < d.length; i++) { const t = i / ctx.sampleRate; d[i] = t < 0.018 ? 0 : (Math.random() * 2 - 1) * Math.exp(-t * 6.5); } }
+    const rev = ctx.createConvolver(); rev.buffer = ir;
+    this.echo = this.gain(0.16); this.echo.connect(rev); rev.connect(this.master);
 
     this.buildEngine();
     this.buildTyres();
     this.buildAmbience();
-    for (let i = 0; i < aiCount; i++) this.voices.push(this.buildRemoteEngine());
+    for (let i = 0; i < aiCount + copCount; i++) this.voices.push(this.buildRemoteEngine());
+    this.sirens = Array.from({ length: copCount }, (_, i) => this.buildSiren(i));
     this.ready = true;
   }
 
@@ -75,15 +127,6 @@ export class AudioSys {
     return s;
   }
 
-  makeDistortion(k) {
-    const n = 2048, c = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const x = (i / (n - 1)) * 2 - 1;
-      c[i] = Math.tanh(k * x) / Math.tanh(k);
-    }
-    return c;
-  }
-
   osc(type, f) {
     const o = this.ctx.createOscillator();
     o.type = type;
@@ -108,75 +151,44 @@ export class AudioSys {
 
   // ---------- player engine ----------
   buildEngine() {
-    const ctx = this.ctx;
-    const e = (this.eng = {});
-    e.mix = this.gain(1);
-
-    // harmonic stack (frequencies set from rpm each frame)
-    e.o1 = this.osc('sawtooth', 60);  e.g1 = this.gain(0.32);  // firing frequency
-    e.o2 = this.osc('square', 30);    e.g2 = this.gain(0.18);  // half order – V8 lope
-    e.o3 = this.osc('sine', 15);      e.g3 = this.gain(0.55);  // crank rumble
-    e.o4 = this.osc('triangle', 120); e.g4 = this.gain(0.12);  // 2nd harmonic
-    e.o5 = this.osc('sawtooth', 61.3); e.g5 = this.gain(0.14); // detuned bank -> thickness
-    [[e.o1, e.g1], [e.o2, e.g2], [e.o3, e.g3], [e.o4, e.g4], [e.o5, e.g5]].forEach(([o, g]) => { o.connect(g); g.connect(e.mix); });
-
-    // amplitude modulation for uneven firing burble
-    e.am = this.gain(0.75);
-    e.lfo = this.osc('sine', 15);
-    e.lfoDepth = this.gain(0.25);
-    e.lfo.connect(e.lfoDepth);
-    e.lfoDepth.connect(e.am.gain);
-    e.mix.connect(e.am);
-
-    e.shaper = ctx.createWaveShaper();
-    e.shaper.curve = this.distCurve;
-    e.shaper.oversample = '2x';
-    e.pre = this.gain(0.9);
-    e.am.connect(e.pre);
-    e.pre.connect(e.shaper);
-
-    e.lp = this.filter('lowpass', 900, 2.2);
-    e.hp = this.filter('highpass', 28, 0.7);
-    e.body = this.filter('peaking', 180, 1.2);
-    e.body.gain.value = 5;
-    e.shaper.connect(e.lp);
-    e.lp.connect(e.body);
-    e.body.connect(e.hp);
-
-    // intake / induction roar
-    e.noise = this.noiseSrc(this.white);
-    e.nbp = this.filter('bandpass', 400, 1.4);
-    e.ng = this.gain(0);
-    e.noise.connect(e.nbp);
-    e.nbp.connect(e.ng);
-
-    e.out = this.gain(0.0);
-    e.hp.connect(e.out);
-    e.ng.connect(e.out);
-    e.out.connect(this.master);
+    const ctx = this.ctx, e = (this.eng = {});
+    e.out = this.gain(0);
+    e.lp = this.filter('lowpass', 6000, 0.6);
+    e.low = this.filter('lowshelf', 130, 0.7); e.low.gain.value = 3;
+    e.lp.connect(e.low); e.low.connect(e.out); e.out.connect(this.master); e.out.connect(this.echo);
+    e.loops = LOOP_RPM.map((rpm) => {
+      const mk = (load) => {
+        const data = synthEngine(ctx.sampleRate, rpm, load), buf = ctx.createBuffer(1, data.length, ctx.sampleRate);
+        buf.getChannelData(0).set(data);
+        const src = ctx.createBufferSource(), g = this.gain(0);
+        src.buffer = buf; src.loop = true; src.connect(g); g.connect(e.lp); src.start(0, Math.random() * buf.duration);
+        return { src, g, buf };
+      };
+      return { rpm, on: mk(1), off: mk(0) };
+    });
+    // induction roar
+    e.nbp = this.filter('bandpass', 500, 1.1); e.ng = this.gain(0);
+    this.noiseSrc(this.white).connect(e.nbp); e.nbp.connect(e.ng); e.ng.connect(e.out);
   }
 
   updateEngine(rpm, throttle, load, dt) {
     if (!this.ready) return;
-    const e = this.eng, t = this.ctx.currentTime, tc = 0.025;
-    const f = (rpm / 60) * 4; // V8 firing frequency
-    const jitter = 1 + (Math.random() - 0.5) * 0.012 * (1 - rpm / 8000);
-    e.o1.frequency.setTargetAtTime(f * jitter, t, tc);
-    e.o5.frequency.setTargetAtTime(f * 1.012, t, tc);
-    e.o2.frequency.setTargetAtTime(f * 0.5, t, tc);
-    e.o3.frequency.setTargetAtTime(f * 0.25, t, tc);
-    e.o4.frequency.setTargetAtTime(f * 2, t, tc);
-    e.lfo.frequency.setTargetAtTime(f * 0.25, t, tc);
-    e.lfoDepth.gain.setTargetAtTime(0.32 * (1 - rpm / 9000), t, 0.05);
-
-    const thr = clamp(throttle, 0, 1);
-    e.lp.frequency.setTargetAtTime(350 + thr * 2400 + rpm * 0.32 + load * 400, t, 0.04);
-    e.pre.gain.setTargetAtTime(0.55 + thr * 0.9, t, 0.04);
-    e.nbp.frequency.setTargetAtTime(f * 3.2, t, tc);
-    e.ng.gain.setTargetAtTime(thr * (0.05 + rpm / 7600 * 0.12), t, 0.05);
-    e.out.gain.setTargetAtTime(0.22 + thr * 0.22 + (rpm / 7600) * 0.12, t, 0.04);
-
-    // decel crackle / backfire on overrun
+    const e = this.eng, t = this.ctx.currentTime, thr = clamp(throttle, 0, 1);
+    e.thr = (e.thr ?? 0) + (thr - (e.thr ?? 0)) * Math.min(1, dt * 14);
+    const L = LOOP_RPM, top = L.length - 1;
+    let k = 0; while (k < top - 1 && rpm > L[k + 1]) k++;
+    const f = clamp((rpm - L[k]) / (L[k + 1] - L[k]), 0, 1);
+    e.loops.forEach((l, i) => {
+      const w = i === k ? Math.cos(f * Math.PI / 2) : i === k + 1 ? Math.sin(f * Math.PI / 2) : 0;
+      for (const [part, m] of [[l.on, Math.sin(e.thr * Math.PI / 2)], [l.off, Math.cos(e.thr * Math.PI / 2) * 0.75]]) {
+        part.g.gain.setTargetAtTime(w * m, t, 0.02);
+        if (w > 0) part.src.playbackRate.setTargetAtTime(rpm / l.rpm, t, 0.018);
+      }
+    });
+    e.lp.frequency.setTargetAtTime(1500 + e.thr * 5200 + rpm * 0.35, t, 0.05);
+    e.nbp.frequency.setTargetAtTime(280 + rpm * 0.16, t, 0.03);
+    e.ng.gain.setTargetAtTime(e.thr * (0.02 + (rpm / 7600) * 0.07), t, 0.05);
+    e.out.gain.setTargetAtTime(0.62 + e.thr * 0.45 + (rpm / 7600) * 0.3, t, 0.04);
     if (thr < 0.05 && rpm > 3800 && t - this.lastBackfire > 0.06 && Math.random() < dt * 9) {
       this.lastBackfire = t;
       this.backfire(0.35 + Math.random() * 0.5);
@@ -192,7 +204,7 @@ export class AudioSys {
     g.gain.setValueAtTime(0, t);
     g.gain.linearRampToValueAtTime(0.45 * v, t + 0.004);
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.07 + Math.random() * 0.05);
-    s.connect(lp); lp.connect(g); g.connect(this.master);
+    s.connect(lp); lp.connect(g); g.connect(this.master); g.connect(this.echo);
     s.start(t, Math.random() * 2, 0.15);
   }
 
@@ -246,6 +258,10 @@ export class AudioSys {
     n.bp = this.filter('bandpass', 2600, 0.7);
     n.g = this.gain(0);
     n.src.connect(n.bp); n.bp.connect(n.g); n.g.connect(this.master);
+    n.lg = this.gain(0); const nl = this.filter('lowpass', 210, 1.5);
+    this.noiseSrc(this.brown).connect(nl); nl.connect(n.lg); n.lg.connect(this.master);
+    this.wet = this.gain(0); const wh = this.filter('highpass', 2600, 0.5);
+    this.noiseSrc(this.white).connect(wh); wh.connect(this.wet); this.wet.connect(this.master);
   }
 
   updateAmbience(speed, nitro, offRoad, camInside) {
@@ -256,36 +272,61 @@ export class AudioSys {
     this.wind.lp.frequency.setTargetAtTime(400 + speed * 18, t, 0.1);
     this.road.g.gain.setTargetAtTime(clamp(speed / 50, 0, 1) * (0.35 + offRoad * 0.6), t, 0.1);
     this.road.lp.frequency.setTargetAtTime(110 + speed * 2 + offRoad * 200, t, 0.1);
-    this.nos.g.gain.setTargetAtTime(nitro ? 0.22 : 0, t, 0.06);
+    this.nos.g.gain.setTargetAtTime(nitro ? 0.17 : 0, t, 0.06);
+    this.nos.lg.gain.setTargetAtTime(nitro ? 1.1 : 0, t, 0.09);
+    this.wet.gain.setTargetAtTime(clamp(speed / 70, 0, 1) * 0.05, t, 0.1);
     this.nos.bp.frequency.setTargetAtTime(nitro ? 2200 + Math.random() * 800 : 2600, t, 0.05);
   }
 
-  // ---------- opponent engines ----------
+  // ---------- opponents and police ----------
   buildRemoteEngine() {
-    const v = {};
-    v.o1 = this.osc('sawtooth', 60);
-    v.o2 = this.osc('square', 30);
-    v.g2 = this.gain(0.45);
-    v.lp = this.filter('lowpass', 1200, 1.5);
+    const v = {}, loop = this.eng.loops[3];
+    v.src = this.ctx.createBufferSource(); v.src.buffer = loop.on.buf; v.src.loop = true;
+    v.rpm = loop.rpm;
+    v.lp = this.filter('lowpass', 1200, 0.8);
     v.g = this.gain(0);
-    v.pan = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
-    v.o1.connect(v.lp); v.o2.connect(v.g2); v.g2.connect(v.lp);
-    v.lp.connect(v.g);
-    if (v.pan) { v.g.connect(v.pan); v.pan.connect(this.master); } else v.g.connect(this.master);
+    v.pan = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : this.gain(1);
+    v.src.connect(v.lp); v.lp.connect(v.g); v.g.connect(v.pan); v.pan.connect(this.master); v.g.connect(this.echo);
+    v.src.start(0, Math.random() * loop.on.buf.duration);
     return v;
+  }
+
+  silence(i) {
+    if (!this.ready) return;
+    const t = this.ctx.currentTime, s = this.sirens[i - (this.voices.length - this.sirens.length)];
+    this.voices[i]?.g.gain.setTargetAtTime(0, t, 0.1);
+    s?.g.gain.setTargetAtTime(0, t, 0.25);
   }
 
   updateRemote(i, rpm, throttle, dist, pan, radialVel) {
     if (!this.ready || !this.voices[i]) return;
     const v = this.voices[i], t = this.ctx.currentTime;
-    const doppler = clamp(343 / (343 - radialVel), 0.7, 1.4);
-    const f = (rpm / 60) * 4 * doppler;
-    v.o1.frequency.setTargetAtTime(f, t, 0.03);
-    v.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
-    const g = (0.22 / (1 + Math.pow(dist / 10, 1.6))) * (0.45 + throttle * 0.55);
-    v.g.gain.setTargetAtTime(g, t, 0.05);
-    v.lp.frequency.setTargetAtTime(500 + throttle * 1500 + 3000 / (1 + dist / 20), t, 0.05);
-    if (v.pan) v.pan.pan.setTargetAtTime(clamp(pan, -0.9, 0.9), t, 0.05);
+    v.src.playbackRate.setTargetAtTime((rpm / v.rpm) * this.doppler(radialVel), t, 0.03);
+    v.g.gain.setTargetAtTime((0.75 / (1 + Math.pow(dist / 9, 1.5))) * (0.5 + throttle * 0.5), t, 0.05);
+    v.lp.frequency.setTargetAtTime(500 + throttle * 1500 + 5000 / (1 + dist / 18), t, 0.05);
+    if (v.pan.pan) v.pan.pan.setTargetAtTime(clamp(pan, -0.9, 0.9), t, 0.05);
+  }
+
+  // radialVel > 0 means the source is approaching
+  doppler(radialVel) { return clamp(343 / (343 - radialVel), 0.7, 1.4); }
+
+  buildSiren(i) {
+    const s = { phase: i * 1.7, o: this.osc('sawtooth', 700), g: this.gain(0) };
+    const horn = this.filter('bandpass', 1250, 0.9), lp = this.filter('lowpass', 3200, 0.5);
+    s.pan = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : this.gain(1);
+    s.o.connect(horn); horn.connect(lp); lp.connect(s.g); s.g.connect(s.pan); s.pan.connect(this.master); s.g.connect(this.echo);
+    return s;
+  }
+
+  updateSiren(i, dist, pan, radialVel) {
+    if (!this.ready || !this.sirens[i]) return;
+    const s = this.sirens[i], t = this.ctx.currentTime;
+    // slow wail from a distance, quick yelp when close
+    const yelp = dist < 28, p = (t * (yelp ? 3.2 : 0.24) + s.phase) % 1;
+    const sweep = p < 0.42 ? Math.sin((p / 0.42) * Math.PI / 2) : Math.cos(((p - 0.42) / 0.58) * Math.PI / 2);
+    s.o.frequency.setTargetAtTime((610 + 820 * sweep) * this.doppler(radialVel), t, 0.02);
+    s.g.gain.setTargetAtTime(0.3 / (1 + Math.pow(dist / 26, 1.35)), t, 0.08);
+    if (s.pan.pan) s.pan.pan.setTargetAtTime(clamp(pan, -0.85, 0.85), t, 0.05);
   }
 
   // ---------- one-shots ----------

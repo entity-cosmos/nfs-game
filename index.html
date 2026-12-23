@@ -97,6 +97,35 @@
  #tHand,#tNitro{width:56px;height:56px;bottom:99px;font-size:10px}
  #tHand{left:calc(22vh + 22px)} #tNitro{right:158px}
 }
+
+/* ---------- racing HUD ---------- */
+#topLeft{left:auto;right:18px;top:12px;text-align:right;transform:none!important}
+#pos{font-size:34px} #lap{font-size:13px} #times{font-size:14px;margin-top:2px}
+#minimap{background:none!important;border:0;border-radius:0;top:auto;right:auto;left:14px;bottom:14px;width:min(34vh,190px);height:min(34vh,190px)}
+#gauge{transform:none!important;right:12px;bottom:8px;width:min(42vh,230px);height:min(42vh,230px)}
+#gaugeCanvas{width:100%;height:100%}
+#bonus{position:absolute;right:calc(min(42vh,230px) + 22px);bottom:34px;font-size:16px;font-weight:800;letter-spacing:1px;color:#dffaff;text-shadow:0 0 8px #0b6c7c,0 1px 3px #000}
+#pursuit{position:absolute;left:18px;top:14px;min-width:150px;font-size:13px;letter-spacing:1.5px;color:#c9d2d6;text-shadow:0 1px 4px #000}
+#pursuit.live b{color:#ff5a44}
+.bar{height:6px;margin-top:5px;background:#0008;transform:skewX(-20deg);overflow:hidden}
+.bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#ff7a2a,#ffd08a)}
+#bust{position:absolute;left:50%;top:24%;transform:translateX(-50%);width:270px;text-align:center;font-weight:800;font-size:14px;color:#fff;text-shadow:0 1px 5px #000}
+#bust .bar i{background:linear-gradient(90deg,#2a62ff,#ff2a20)}
+#tSlide{display:none;position:absolute;pointer-events:auto;left:max(12px,env(safe-area-inset-left));bottom:14px;width:210px;height:92px;border-radius:46px;background:#08131a4d;border:1px solid #ffffff55;align-items:center;justify-content:space-between;padding:0 18px;color:#fffb;font-size:22px}
+#tKnob{width:66px;height:66px;border-radius:50%;background:#ffffff40;border:2px solid #ffffffa0}
+#touch.slide #tSlide{display:flex} #touch.slide #tLeft,#touch.slide #tRight{display:none}
+#tCam{left:calc(50% + 30px);right:auto;top:10px}
+@media (pointer:coarse){
+ #tGas{right:14px;bottom:16px;width:88px;height:88px} #tBrake{right:114px;bottom:14px;width:74px;height:74px}
+ #tNitro{right:22px;bottom:116px;width:70px;height:70px} #tHand{left:auto;right:108px;bottom:100px;width:60px;height:60px;font-size:10px}
+ #tLeft{left:14px;bottom:16px;width:84px;height:84px} #tRight{left:112px;bottom:16px;width:84px;height:84px}
+ #tNitro{border-color:#5fd3e0;color:#bff6ff}
+ #gauge{right:200px;bottom:6px} #bonus{right:200px;bottom:calc(min(42vh,230px) + 8px)}
+ #minimap{bottom:112px}
+}
+@media (pointer:coarse) and (orientation:portrait){
+ #gauge{right:12px;bottom:206px;width:150px;height:150px} #bonus{right:14px;bottom:362px} #minimap{width:130px;height:130px;bottom:130px} #tSlide{width:172px}
+}
 </style>
 <script type="importmap">
 { "imports": {
@@ -117,17 +146,17 @@
   <canvas id="minimap" width="300" height="300"></canvas>
   <div id="gauge">
     <canvas id="gaugeCanvas" width="440" height="440"></canvas>
-    <div id="speedTxt">0</div>
-    <div id="unitTxt">KM/H</div>
-    <div id="gearTxt">N</div>
   </div>
-  <div id="nitroWrap"><div id="nitroBar"></div><div id="nitroLbl">NOS</div></div>
+  <div id="bonus"></div>
+  <div id="pursuit" class="hidden"><b id="chase">NO PURSUIT</b><div class="bar"><i id="hpBar"></i></div></div>
+  <div id="bust" class="hidden">BUSTED IF YOU STAY STOPPED<div class="bar"><i id="bustBar"></i></div></div>
   <div id="center"></div>
   <div id="msg"></div>
   <div id="wrong" class="hidden">WRONG WAY</div>
 </div>
 
 <div id="touch" class="hidden">
+  <div id="tSlide"><span>◀</span><div id="tKnob"></div><span>▶</span></div>
   <div class="tbtn" id="tLeft" data-k="left">◀</div>
   <div class="tbtn" id="tRight" data-k="right">▶</div>
   <div class="tbtn" id="tHand" data-k="hand">E-BRAKE</div>
@@ -140,20 +169,24 @@
 
 <div id="menu" class="overlay hidden">
   <div class="title">VELOCITY RUSH</div>
-  <div class="subtitle">STREET RACING · 3 LAPS · 6 CARS</div>
+  <div class="subtitle">OPEN ROAD · RIVALS · POLICE PURSUIT</div>
   <button class="btn" id="startBtn">RACE</button>
   <div class="opts">
+    <label>Mode <select id="modeSel"><option value="pursuit" selected>Race + police</option><option value="race">Race only</option><option value="free">Free drive + police</option></select></label>
     <label>Car colour <select id="colorSel">
-      <option value="#c00010">Rosso</option><option value="#0a3cff">Blue</option><option value="#f2b600">Yellow</option>
+      <option value="#c00010" selected>Rosso</option><option value="#0a24b8">Blue</option><option value="#f2b600">Yellow</option>
       <option value="#111111">Black</option><option value="#e8e8e8">White</option><option value="#0a8f3c">Green</option>
     </select></label>
     <label>Difficulty <select id="diffSel"><option value="0.9">Easy</option><option value="0.97" selected>Normal</option><option value="1.03">Hard</option></select></label>
     <label>Graphics <select id="gfxSel"><option value="low">Low</option><option value="high" selected>High</option></select></label>
+    <label>Touch steering <select id="steerSel"><option value="slide" selected>Slider</option><option value="buttons">Buttons</option></select></label>
   </div>
   <div class="help">
     <b>W / ↑</b> throttle · <b>S / ↓</b> brake / reverse · <b>A D / ← →</b> steer<br>
     <b>SPACE</b> handbrake · <b>SHIFT / N</b> nitrous · <b>C</b> camera · <b>R</b> reset car · <b>M</b> mute · <b>P / ESC</b> pause<br>
-    Touch controls appear automatically on phones. Headphones recommended.
+    <b>Drift:</b> tap the brake while turning, keep the gas down, counter-steer to straighten.<br>
+    <b>Nitrous</b> is earned by drifting, slipstreaming and driving in the oncoming lane.<br>
+    Controllers work too: triggers, left stick, A / ✕ for nitrous. Touch controls appear automatically on phones. Headphones recommended.
   </div>
 </div>
 
